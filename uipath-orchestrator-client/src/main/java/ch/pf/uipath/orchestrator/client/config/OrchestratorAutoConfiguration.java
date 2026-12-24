@@ -1,6 +1,5 @@
 package ch.pf.uipath.orchestrator.client.config;
 
-import ch.pf.uipath.orchestrator.client.OrchestratorClientFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -79,11 +78,5 @@ public class OrchestratorAutoConfiguration {
         if (props.organizationUnitId() != null) {
             builder.defaultHeader(ORG_UNIT_HEADER, props.organizationUnitId());
         }
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    OrchestratorClientFactory orchestratorClientFactory(RestClient orchestratorRestClient) {
-        return new OrchestratorClientFactory(orchestratorRestClient);
     }
 }

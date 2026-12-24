@@ -2,7 +2,6 @@ package ch.pf.uipath.orchestrator.client.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import ch.pf.uipath.orchestrator.client.OrchestratorClientFactory;
 import ch.pf.uipath.orchestrator.client.api.AccountApi;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -62,7 +61,6 @@ class OrchestratorAutoConfigurationTest {
                         "uipath.orchestrator.client-secret=secret",
                         "uipath.orchestrator.organization-unit-id=42")
                 .run(ctx -> {
-                    assertThat(ctx).hasSingleBean(OrchestratorClientFactory.class);
                     assertThat(ctx).hasBean("orchestratorRestClient");
                     assertThat(ctx).hasSingleBean(AccountApi.class);
                     ctx.getBean(AccountApi.class).accountAuthenticate(null);
