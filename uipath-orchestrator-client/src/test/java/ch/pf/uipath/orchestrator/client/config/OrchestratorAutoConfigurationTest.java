@@ -1,5 +1,7 @@
 package ch.pf.uipath.orchestrator.client.config;
 
+import ch.pf.uipath.orchestrator.client.domain.UiPathFolder;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.pf.uipath.orchestrator.client.OrchestratorContext;
@@ -19,6 +21,8 @@ class OrchestratorAutoConfigurationTest {
     private HttpServer server;
     private final AtomicReference<String> authHeader = new AtomicReference<>();
     private final java.util.List<String> tokenRequests = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicBoolean failFirstQueueCall = new java.util.concurrent.atomic.AtomicBoolean();
+    private final AtomicReference<String> queueRequestBody = new AtomicReference<>();
     private final AtomicReference<String> orgUnitHeader = new AtomicReference<>();
 
     @BeforeEach
@@ -31,6 +35,21 @@ class OrchestratorAutoConfigurationTest {
                     .getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().add("Content-Type", "application/json");
             ex.sendResponseHeaders(200, body.length);
+            ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.createContext("/odata/Queues/UiPathODataSvc.AddQueueItem", ex -> {
+            orgUnitHeader.set(ex.getRequestHeaders().getFirst("X-UIPATH-OrganizationUnitId"));
+            authHeader.set(ex.getRequestHeaders().getFirst("Authorization"));
+            queueRequestBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            if (failFirstQueueCall.getAndSet(false)) {
+                ex.sendResponseHeaders(401, -1);
+                ex.close();
+                return;
+            }
+            byte[] body = "{\"Id\":7,\"Reference\":\"ref-1\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(201, body.length);
             ex.getResponseBody().write(body);
             ex.close();
         });
@@ -111,6 +130,57 @@ class OrchestratorAutoConfigurationTest {
         OrchestratorContext.run(null, "99",
                 () -> OrchestratorAutoConfiguration.applyOrganizationUnit(headers, "1"));
         assertThat(headers.getFirst("X-UIPATH-OrganizationUnitId")).isEqualTo("99");
+    }
+
+    @Test
+    void addQueueItemUsesFolderAndQueueScope() {
+        String base = "http://localhost:" + server.getAddress().getPort();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
+                .withPropertyValues(
+                        "uipath.orchestrator.base-url=" + base,
+                        "uipath.orchestrator.token-uri=" + base + "/identity_/connect/token",
+                        "uipath.orchestrator.client-id=id",
+                        "uipath.orchestrator.client-secret=secret",
+                        "uipath.orchestrator.organization-unit-id=1")
+                .run(ctx -> {
+                    var item = new ch.pf.uipath.orchestrator.client.model.QueueItemDataDto();
+                    item.setName("MyQueue");
+                    item.setReference("ref-1");
+                    var created = ctx.getBean(ch.pf.uipath.orchestrator.client.QueueService.class)
+                            .addQueueItem(ch.pf.uipath.orchestrator.client.domain.UiPathFolder.of(55), item);
+
+                    assertThat(created.getId()).isEqualTo(7L);
+                    assertThat(orgUnitHeader.get()).isEqualTo("55");
+                    assertThat(tokenRequests.get(0)).contains("scope=OR.Queues");
+                    assertThat(queueRequestBody.get()).contains("\"itemData\"").contains("MyQueue");
+                });
+    }
+
+    @Test
+    void addQueueItemRetriesOnceOnUnauthorizedAndValidatesName() {
+        String base = "http://localhost:" + server.getAddress().getPort();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
+                .withPropertyValues(
+                        "uipath.orchestrator.base-url=" + base,
+                        "uipath.orchestrator.token-uri=" + base + "/identity_/connect/token",
+                        "uipath.orchestrator.client-id=id",
+                        "uipath.orchestrator.client-secret=secret")
+                .run(ctx -> {
+                    var service = ctx.getBean(ch.pf.uipath.orchestrator.client.QueueService.class);
+                    var folder = ch.pf.uipath.orchestrator.client.domain.UiPathFolder.of(5);
+
+                    org.assertj.core.api.Assertions.assertThatIllegalArgumentException().isThrownBy(
+                            () -> service.addQueueItem(folder,
+                                    new ch.pf.uipath.orchestrator.client.model.QueueItemDataDto()));
+
+                    var item = new ch.pf.uipath.orchestrator.client.model.QueueItemDataDto();
+                    item.setName("MyQueue");
+                    failFirstQueueCall.set(true);
+                    assertThat(service.addQueueItem(folder, item).getId()).isEqualTo(7L);
+                    assertThat(tokenRequests).hasSize(2);
+                });
     }
 
     @Test

@@ -1,6 +1,27 @@
 package ch.pf.uipath.orchestrator.client.config;
 
+import ch.pf.uipath.orchestrator.client.domain.OrchestratorProperties;
+
 import ch.pf.uipath.orchestrator.client.OrchestratorContext;
+import ch.pf.uipath.orchestrator.client.QueueService;
+import ch.pf.uipath.orchestrator.client.api.QueuesApi;
+import ch.pf.uipath.orchestrator.client.api.QueueItemsApi;
+import ch.pf.uipath.orchestrator.client.api.WebhooksApi;
+import ch.pf.uipath.orchestrator.client.webhook.EventDeduplicator;
+import ch.pf.uipath.orchestrator.client.webhook.InMemoryEventDeduplicator;
+import ch.pf.uipath.orchestrator.client.webhook.PendingQueueItemSource;
+import ch.pf.uipath.orchestrator.client.webhook.QueueItemEventPublisher;
+import ch.pf.uipath.orchestrator.client.webhook.QueueItemReconciler;
+import ch.pf.uipath.orchestrator.client.webhook.QueueItemReconciliationScheduler;
+import ch.pf.uipath.orchestrator.client.webhook.QueueItemEventListener;
+import ch.pf.uipath.orchestrator.client.webhook.QueueItemWebhookHandler;
+import ch.pf.uipath.orchestrator.client.webhook.UiPathWebhookSignatureVerifier;
+import ch.pf.uipath.orchestrator.client.webhook.UiPathWebhookSubscriber;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.util.Assert;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 import java.time.Clock;
 import java.util.Set;
 import org.springframework.http.HttpHeaders;
@@ -9,6 +30,7 @@ import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
@@ -36,6 +58,76 @@ public class OrchestratorAutoConfiguration {
 
     static final String GROUP = "uipath-orchestrator";
     static final String ORG_UNIT_HEADER = "X-UIPATH-OrganizationUnitId";
+
+    @Bean
+    @ConditionalOnMissingBean
+    QueueService orchestratorQueueService(QueuesApi queuesApi) {
+        return new QueueService(queuesApi);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "uipath.orchestrator.webhook", name = "secret")
+    UiPathWebhookSignatureVerifier orchestratorWebhookSignatureVerifier(OrchestratorProperties props) {
+        return new UiPathWebhookSignatureVerifier(props.webhook().secret());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    EventDeduplicator orchestratorEventDeduplicator(OrchestratorProperties props) {
+        return new InMemoryEventDeduplicator(props.deduplication().ttl(), props.deduplication().maxEntries());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    QueueItemEventPublisher orchestratorQueueItemEventPublisher(EventDeduplicator deduplicator,
+            ObjectProvider<QueueItemEventListener> listeners) {
+        return new QueueItemEventPublisher(deduplicator, listeners.orderedStream().toList());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "uipath.orchestrator.webhook", name = "secret")
+    QueueItemWebhookHandler orchestratorQueueItemWebhookHandler(UiPathWebhookSignatureVerifier verifier,
+            ObjectProvider<JsonMapper> jsonMapper, QueueItemEventPublisher publisher) {
+        JsonMapper mapper = jsonMapper.getIfAvailable(() -> JsonMapper.builder()
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build());
+        return new QueueItemWebhookHandler(verifier, mapper, publisher);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(PendingQueueItemSource.class)
+    QueueItemReconciler orchestratorQueueItemReconciler(QueueItemsApi queueItemsApi,
+            PendingQueueItemSource source, QueueItemEventPublisher publisher) {
+        return new QueueItemReconciler(queueItemsApi, source, publisher);
+    }
+
+    @Bean
+    @ConditionalOnBean(QueueItemReconciler.class)
+    @ConditionalOnProperty(prefix = "uipath.orchestrator.reconciliation", name = "enabled", havingValue = "true")
+    QueueItemReconciliationScheduler orchestratorQueueItemReconciliationScheduler(
+            QueueItemReconciler reconciler, OrchestratorProperties props) {
+        return new QueueItemReconciliationScheduler(reconciler, props.reconciliation().initialDelay(),
+                props.reconciliation().interval());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "uipath.orchestrator.webhook", name = "register", havingValue = "true")
+    UiPathWebhookSubscriber orchestratorWebhookSubscriber(OrchestratorProperties props, WebhooksApi webhooksApi) {
+        var webhook = props.webhook();
+        Assert.hasText(webhook.secret(), "uipath.orchestrator.webhook.secret is required to register the webhook");
+        Assert.notNull(webhook.url(), "uipath.orchestrator.webhook.url is required to register the webhook");
+        return new UiPathWebhookSubscriber(webhooksApi, webhook.name(), webhook.url(), webhook.secret(),
+                webhook.allowInsecureSsl());
+    }
+
+    @Bean
+    @ConditionalOnBean(UiPathWebhookSubscriber.class)
+    ApplicationRunner orchestratorWebhookRegistration(UiPathWebhookSubscriber subscriber) {
+        return args -> subscriber.register();
+    }
 
     @Bean
     RestClientHttpServiceGroupConfigurer orchestratorServiceGroupConfigurer(OrchestratorProperties props,

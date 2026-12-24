@@ -1,5 +1,7 @@
 package ch.pf.uipath.orchestrator.client.config;
 
+import ch.pf.uipath.orchestrator.client.domain.OrchestratorProperties;
+
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Map;
