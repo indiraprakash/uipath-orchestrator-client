@@ -6,12 +6,12 @@ import ch.pf.uipath.orchestrator.client.api.QueuesApi;
 import ch.pf.uipath.orchestrator.client.model.AddQueueItemRequest;
 import ch.pf.uipath.orchestrator.client.model.QueueItemDataDto;
 import ch.pf.uipath.orchestrator.client.model.QueueItemDto;
+import ch.pf.uipath.orchestrator.client.exception.UiPathPermanentException;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.Assert;
-import org.springframework.web.client.HttpClientErrorException;
 
 public class QueueService {
 
@@ -28,6 +28,10 @@ public class QueueService {
     /**
      * Adds an item to the queue named in {@code itemData}, in the given folder. A 401 response is retried once,
      * because the failed call evicts the cached token and the retry fetches a fresh one.
+     *
+     * @throws ch.pf.uipath.orchestrator.client.exception.UiPathRetryableException transient failure (5xx, 429,
+     *         timeout); the call may be repeated
+     * @throws UiPathPermanentException the request was rejected (400, 403, 409 ...); repeating it does not help
      */
     public QueueItemDto addQueueItem(UiPathFolder folder, QueueItemDataDto itemData) {
         Assert.notNull(folder, "folder must not be null");
@@ -48,7 +52,10 @@ public class QueueService {
     private static <T> T retryOnceOnUnauthorized(Supplier<T> call) {
         try {
             return call.get();
-        } catch (HttpClientErrorException.Unauthorized e) {
+        } catch (UiPathPermanentException e) {
+            if (e.getStatusCode() != 401) {
+                throw e;
+            }
             log.warn("UiPath returned 401, retrying once with a fresh token");
             return call.get();
         }

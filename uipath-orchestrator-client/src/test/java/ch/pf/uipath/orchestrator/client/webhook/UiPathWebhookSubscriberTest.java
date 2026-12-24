@@ -20,6 +20,7 @@ class UiPathWebhookSubscriberTest {
 
     private HttpServer server;
     private final AtomicReference<String> existing = new AtomicReference<>("{\"value\":[]}");
+    private final AtomicReference<String> afterCreate = new AtomicReference<>();
     private final List<String> writes = new ArrayList<>();
     private final AtomicReference<String> scopeRequested = new AtomicReference<>();
 
@@ -37,6 +38,9 @@ class UiPathWebhookSubscriberTest {
             } else {
                 writes.add(method + " " + ex.getRequestURI().getPath() + " "
                         + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                if (method.equals("POST") && afterCreate.get() != null) {
+                    existing.set(afterCreate.get());
+                }
                 reply(ex, method.equals("POST") ? 201 : 200, "{\"Id\":1,\"Name\":\"n\",\"Url\":\"http://x\"}");
             }
         });
@@ -116,6 +120,19 @@ class UiPathWebhookSubscriberTest {
         runner(true).run(ctx -> {
             register(ctx);
             assertThat(writes).isEmpty();
+        });
+    }
+
+    @Test
+    void concurrentCreationConvergesToLowestIdWebhook() {
+        String url = "https://app.example/uipath/webhook";
+        afterCreate.set("{\"value\":[{\"Id\":9,\"Name\":\"n\",\"Url\":\"" + url + "\"},"
+                + "{\"Id\":4,\"Name\":\"n\",\"Url\":\"" + url + "\"}]}");
+        runner(true).run(ctx -> {
+            register(ctx);
+            assertThat(writes).hasSize(2);
+            assertThat(writes.get(0)).startsWith("POST ");
+            assertThat(writes.get(1)).startsWith("DELETE /odata/Webhooks(9)");
         });
     }
 }

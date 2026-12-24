@@ -46,7 +46,9 @@ import org.springframework.security.oauth2.client.endpoint.RestClientClientCrede
 import org.springframework.security.oauth2.client.http.OAuth2ErrorResponseErrorHandler;
 import org.springframework.security.oauth2.core.http.converter.OAuth2AccessTokenResponseHttpMessageConverter;
 import org.springframework.http.converter.FormHttpMessageConverter;
+import java.io.IOException;
 import org.springframework.web.client.RestClient;
+import ch.pf.uipath.orchestrator.client.exception.UiPathExceptions;
 import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
 
 @AutoConfiguration
@@ -140,7 +142,17 @@ public class OrchestratorAutoConfiguration {
                     .withReadTimeout(props.readTimeout());
             builder.baseUrl(props.baseUrl())
                     .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
+                    .requestInterceptor((request, body, execution) -> {
+                        try {
+                            return execution.execute(request, body);
+                        } catch (IOException e) {
+                            throw UiPathExceptions.fromIoError(request.getMethod(), request.getURI(), e);
+                        }
+                    })
                     .requestInterceptor(oauth)
+                    .defaultStatusHandler(HttpStatusCode::isError, (request, response) -> {
+                        throw UiPathExceptions.fromResponse(request.getMethod(), request.getURI(), response);
+                    })
                     .requestInterceptor((request, body, execution) -> {
                         applyOrganizationUnit(request.getHeaders(), props.organizationUnitId());
                         return execution.execute(request, body);

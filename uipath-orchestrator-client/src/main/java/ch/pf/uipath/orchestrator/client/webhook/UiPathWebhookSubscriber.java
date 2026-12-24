@@ -4,8 +4,10 @@ import ch.pf.uipath.orchestrator.client.OrchestratorContext;
 import ch.pf.uipath.orchestrator.client.api.WebhooksApi;
 import ch.pf.uipath.orchestrator.client.model.WebhookDto;
 import ch.pf.uipath.orchestrator.client.model.WebhookEventDto;
+import ch.pf.uipath.orchestrator.client.exception.UiPathPermanentException;
 import java.net.URI;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -41,10 +43,7 @@ public class UiPathWebhookSubscriber {
     }
 
     private void registerInternal() {
-        String filter = "Url eq '" + url.toString().replace("'", "''") + "'";
-        var response = webhooksApi.webhooksGet(null, filter, null, null, null, null, null).getBody();
-        List<WebhookDto> existing = response == null ? List.of() : response.getValue().stream()
-                .filter(w -> url.equals(w.getUrl())).toList();
+        List<WebhookDto> existing = findByUrl();
 
         WebhookDto wanted = new WebhookDto(name, url, true, false, allowInsecureSsl);
         wanted.setSecret(secret);
@@ -54,11 +53,41 @@ public class UiPathWebhookSubscriber {
         if (existing.isEmpty()) {
             webhooksApi.webhooksPost(wanted);
             log.info("UiPath webhook '{}' created for {}", name, url);
-        } else if (!matches(existing.get(0))) {
-            webhooksApi.webhooksPutById(existing.get(0).getId(), wanted);
+            removeDuplicates();
+        } else if (!matches(existing.getFirst())) {
+            webhooksApi.webhooksPutById(existing.getFirst().getId(), wanted);
             log.info("UiPath webhook '{}' updated for {}", name, url);
         } else {
             log.info("UiPath webhook for {} is up to date", url);
+        }
+    }
+
+    private List<WebhookDto> findByUrl() {
+        String filter = "Url eq '" + url.toString().replace("'", "''") + "'";
+        var response = webhooksApi.webhooksGet(null, filter, null, null, null, null, null).getBody();
+        if (response == null) {
+            return List.of();
+        }
+        return response.getValue().stream().filter(w -> url.equals(w.getUrl()) && w.getId() != null)
+                .sorted(Comparator.comparingLong(w -> w.getId())).toList();
+    }
+
+    /**
+     * Several instances starting together can all see "no webhook" and each create one. After creating, every
+     * instance re-reads and deletes all but the one with the lowest id, so the result converges to a single webhook.
+     * A delete that fails with 404 was already done by another instance.
+     */
+    private void removeDuplicates() {
+        List<WebhookDto> all = findByUrl();
+        for (WebhookDto duplicate : all.stream().skip(1).toList()) {
+            try {
+                webhooksApi.webhooksDeleteById(duplicate.getId());
+                log.warn("Removed duplicate UiPath webhook {} for {}", duplicate.getId(), url);
+            } catch (UiPathPermanentException e) {
+                if (e.getStatusCode() != 404) {
+                    throw e;
+                }
+            }
         }
     }
 

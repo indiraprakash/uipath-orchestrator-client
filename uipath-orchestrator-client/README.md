@@ -102,3 +102,29 @@ UiPath never replays webhooks and disables a webhook for one hour after a failed
 - **De-duplication**: every event is claimed by `queueItem:{id}:{status}` before listeners run. A repeated webhook or a reconciled event is delivered once. If a listener throws, the claim is released so a redelivery can succeed. The default `InMemoryEventDeduplicator` is per instance (`deduplication.ttl=24h`, `deduplication.max-entries=10000`). With several pods, define your own shared `EventDeduplicator` bean (for example database-backed).
 - **Reconciliation**: set `uipath.orchestrator.reconciliation.enabled=true` and provide a `PendingQueueItemSource` bean returning the queue items you still wait for (`PendingQueueItem(folder, id)`). Every `reconciliation.interval` (default `5m`, first run after `initial-delay=1m`) each item is read from Orchestrator and Successful, Failed and Abandoned items are published as events through the same de-duplicating path. Other statuses are ignored.
 - Reconciliation runs on every instance; the de-duplicator keeps it idempotent.
+
+## Error handling
+
+Every failed call to Orchestrator (any generated API, and `QueueService`) throws a `UiPathException` with `getStatusCode()`, `getResponseBody()` and `isRetryable()`:
+
+| Type | When | Camunda |
+|---|---|---|
+| `UiPathRetryableException` | 5xx, 408, 429, I/O error or timeout (status 0) | rethrow, so the job retries |
+| `UiPathPermanentException` | 400, 401/403 (after one token refresh), 404, 422 ... | `BpmnError` or incident, do not retry |
+| `UiPathConflictException` (permanent) | 409, for example a duplicate unique reference | often means "already created", treat as success |
+
+```java
+try {
+    queueService.addQueueItem(folder, data);
+} catch (UiPathConflictException e) {
+    // already created by an earlier attempt
+} catch (UiPathRetryableException e) {
+    throw e; // Camunda job retry
+}
+```
+
+Token endpoint failures still surface as Spring Security `OAuth2AuthorizationException`.
+
+### Several instances
+
+With `register: true` on every pod, instances that start together can each see "no webhook" and each create one. After creating, each instance re-reads the webhooks for the URL and deletes all but the one with the lowest id, so the result converges to a single webhook (a 404 on delete means another instance already did it). Duplicate events that arrive in the meantime are removed by the de-duplicator. For strict control, set `register: true` on one deployment only, or register once from your deployment pipeline.
