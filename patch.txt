@@ -1,0 +1,216 @@
+diff --git a/uipath-orchestrator-client/README.md b/uipath-orchestrator-client/README.md
+index 7932d73..c758dda 100644
+--- a/uipath-orchestrator-client/README.md
++++ b/uipath-orchestrator-client/README.md
+@@ -8,8 +8,8 @@ Spring Boot 4 client for the UiPath Orchestrator API. The API interfaces and mod
+ 
+ ```yaml
+ uipath.orchestrator:
+-  base-url: https://cloud.uipath.com/{org}/{tenant}/orchestrator_
+-  token-uri: https://cloud.uipath.com/identity_/connect/token
++  base-url: https://<orchestrator-host>
++  token-uri: https://<orchestrator-host>/identity/connect/token
+   client-id: ...
+   client-secret: ...
+   scopes: [OR.Execution, OR.Jobs]   # default: OR.Default
+@@ -46,7 +46,8 @@ OrchestratorContext.run(List.of("OR.Queues", "OR.Queues.Write"), "4711",
+         () -> queuesApi.queuesAddQueueItem(...));
+ ```
+ 
+-- Either value may be `null` to keep the default. Blocks can be nested; the previous values are restored.
++- A folder ID passed as a method argument overrides the configured default; a context value overrides both.
++- Either value may be `null` to keep the outer block's value or the default. Blocks can be nested; the previous values are restored.
+ - A separate token is requested and cached per distinct scope set. The scopes must be granted to the
+   external application in UiPath.
+ - The context is thread-bound: it is not visible to threads started inside the block, and `@Async`
+diff --git a/uipath-orchestrator-client/pom.xml b/uipath-orchestrator-client/pom.xml
+index cd3a4d2..0e953eb 100644
+--- a/uipath-orchestrator-client/pom.xml
++++ b/uipath-orchestrator-client/pom.xml
+@@ -27,12 +27,8 @@
+       <artifactId>spring-boot-starter-restclient</artifactId>
+     </dependency>
+     <dependency>
+-      <groupId>org.springframework.boot</groupId>
+-      <artifactId>spring-boot-starter-security</artifactId>
+-    </dependency>
+-    <dependency>
+-      <groupId>org.springframework.boot</groupId>
+-      <artifactId>spring-boot-starter-security-oauth2-client</artifactId>
++      <groupId>org.springframework.security</groupId>
++      <artifactId>spring-security-oauth2-client</artifactId>
+     </dependency>
+     <dependency>
+       <groupId>org.springframework.boot</groupId>
+diff --git a/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/OrchestratorContext.java b/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/OrchestratorContext.java
+index b77fc2c..8752d1a 100644
+--- a/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/OrchestratorContext.java
++++ b/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/OrchestratorContext.java
+@@ -24,7 +24,9 @@ public final class OrchestratorContext {
+     public static <T> T call(Collection<String> scopes, String organizationUnitId, Supplier<T> action) {
+         Settings previous = CURRENT.get();
+         Set<String> sorted = scopes == null || scopes.isEmpty() ? null : Set.copyOf(new TreeSet<>(scopes));
+-        CURRENT.set(new Settings(sorted, organizationUnitId));
++        CURRENT.set(new Settings(
++                sorted != null || previous == null ? sorted : previous.scopes(),
++                organizationUnitId != null || previous == null ? organizationUnitId : previous.organizationUnitId()));
+         try {
+             return action.get();
+         } finally {
+diff --git a/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfiguration.java b/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfiguration.java
+index f0a8250..76d3f9e 100644
+--- a/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfiguration.java
++++ b/uipath-orchestrator-client/src/main/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfiguration.java
+@@ -2,8 +2,10 @@ package ch.pf.uipath.orchestrator.client.config;
+ 
+ import ch.pf.uipath.orchestrator.client.OrchestratorContext;
+ import java.util.Set;
++import org.springframework.http.HttpHeaders;
++import org.springframework.security.authentication.AnonymousAuthenticationToken;
++import org.springframework.security.core.authority.AuthorityUtils;
+ import org.springframework.boot.autoconfigure.AutoConfiguration;
+-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+ import org.springframework.boot.context.properties.EnableConfigurationProperties;
+ import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+@@ -14,10 +16,8 @@ import org.springframework.web.service.registry.HttpServiceGroup;
+ import org.springframework.web.service.registry.ImportHttpServices;
+ import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
+ import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
+-import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
+ import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
+ import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
+-import org.springframework.web.client.RestClient;
+ 
+ @AutoConfiguration
+ @ConditionalOnProperty(prefix = "uipath.orchestrator", name = "base-url")
+@@ -30,49 +30,48 @@ public class OrchestratorAutoConfiguration {
+     static final String ORG_UNIT_HEADER = "X-UIPATH-OrganizationUnitId";
+ 
+     @Bean
+-    @ConditionalOnMissingBean(name = "orchestratorAuthorizedClientManager")
+-    OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager(OrchestratorProperties props) {
+-        var repository = new ScopedClientRegistrationRepository(props);
+-        var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(
+-                repository, new InMemoryOAuth2AuthorizedClientService(repository));
+-        manager.setAuthorizedClientProvider(
+-                OAuth2AuthorizedClientProviderBuilder.builder().clientCredentials().build());
+-        return manager;
++    RestClientHttpServiceGroupConfigurer orchestratorServiceGroupConfigurer(OrchestratorProperties props) {
++        var oauth = oauthInterceptor(props); // one instance, so all API clients share the token cache
++        return groups -> groups.filterByName(GROUP).forEachClient((group, builder) -> {
++            var settings = HttpClientSettings.defaults()
++                    .withConnectTimeout(props.connectTimeout())
++                    .withReadTimeout(props.readTimeout());
++            builder.baseUrl(props.baseUrl())
++                    .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
++                    .requestInterceptor(oauth)
++                    .requestInterceptor((request, body, execution) -> {
++                        applyOrganizationUnit(request.getHeaders(), props.organizationUnitId());
++                        return execution.execute(request, body);
++                    });
++        });
+     }
+ 
+-    @Bean
+-    @ConditionalOnMissingBean(name = "orchestratorRestClient")
+-    RestClient orchestratorRestClient(OrchestratorProperties props,
+-            OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager) {
+-        RestClient.Builder builder = RestClient.builder();
+-        customize(builder, props, orchestratorAuthorizedClientManager);
+-        return builder.build();
++    /** Precedence: OrchestratorContext, then the method argument, then the configured default. */
++    static void applyOrganizationUnit(HttpHeaders headers, String configured) {
++        OrchestratorContext.organizationUnitId().ifPresentOrElse(
++                id -> headers.set(ORG_UNIT_HEADER, id),
++                () -> {
++                    if (configured != null && headers.getFirst(ORG_UNIT_HEADER) == null) {
++                        headers.set(ORG_UNIT_HEADER, configured);
++                    }
++                });
+     }
+ 
+-    @Bean
+-    RestClientHttpServiceGroupConfigurer orchestratorServiceGroupConfigurer(OrchestratorProperties props,
+-            OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager) {
+-        return groups -> groups.filterByName(GROUP)
+-                .forEachClient((group, builder) -> customize(builder, props, orchestratorAuthorizedClientManager));
+-    }
++    private static OAuth2ClientHttpRequestInterceptor oauthInterceptor(OrchestratorProperties props) {
++        var repository = new ScopedClientRegistrationRepository(props);
++        var service = new InMemoryOAuth2AuthorizedClientService(repository);
++        var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(repository, service);
++        manager.setAuthorizedClientProvider(
++                OAuth2AuthorizedClientProviderBuilder.builder().clientCredentials().build());
+ 
+-    private static void customize(RestClient.Builder builder, OrchestratorProperties props,
+-            OAuth2AuthorizedClientManager manager) {
+-        var settings = HttpClientSettings.defaults()
+-                .withConnectTimeout(props.connectTimeout())
+-                .withReadTimeout(props.readTimeout());
++        var principal = new AnonymousAuthenticationToken(GROUP, GROUP,
++                AuthorityUtils.createAuthorityList("ROLE_SYSTEM"));
+         var oauth = new OAuth2ClientHttpRequestInterceptor(manager);
+         oauth.setClientRegistrationIdResolver(request -> ScopedClientRegistrationRepository
+                 .registrationId(OrchestratorContext.scopes().orElse(Set.copyOf(props.scopes()))));
+-        builder.baseUrl(props.baseUrl())
+-                .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
+-                .requestInterceptor(oauth)
+-                .requestInterceptor((request, body, execution) -> {
+-                    String orgUnit = OrchestratorContext.organizationUnitId().orElse(props.organizationUnitId());
+-                    if (orgUnit != null) {
+-                        request.getHeaders().set(ORG_UNIT_HEADER, orgUnit);
+-                    }
+-                    return execution.execute(request, body);
+-                });
++        oauth.setPrincipalResolver(request -> principal);
++        oauth.setAuthorizationFailureHandler(
++                OAuth2ClientHttpRequestInterceptor.authorizationFailureHandler(service));
++        return oauth;
+     }
+ }
+diff --git a/uipath-orchestrator-client/src/test/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfigurationTest.java b/uipath-orchestrator-client/src/test/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfigurationTest.java
+index 2fa119c..8c3b98a 100644
+--- a/uipath-orchestrator-client/src/test/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfigurationTest.java
++++ b/uipath-orchestrator-client/src/test/java/ch/pf/uipath/orchestrator/client/config/OrchestratorAutoConfigurationTest.java
+@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.boot.autoconfigure.AutoConfigurations;
+ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+-import org.springframework.web.client.RestClient;
+ 
+ class OrchestratorAutoConfigurationTest {
+ 
+@@ -64,7 +63,6 @@ class OrchestratorAutoConfigurationTest {
+                         "uipath.orchestrator.client-secret=secret",
+                         "uipath.orchestrator.organization-unit-id=42")
+                 .run(ctx -> {
+-                    assertThat(ctx).hasBean("orchestratorRestClient");
+                     assertThat(ctx).hasSingleBean(AccountApi.class);
+                     ctx.getBean(AccountApi.class).accountAuthenticate(null);
+                     assertThat(authHeader.get()).isEqualTo("Bearer tok-123");
+@@ -102,10 +100,23 @@ class OrchestratorAutoConfigurationTest {
+                 });
+     }
+ 
++    @Test
++    void explicitFolderWinsOverConfiguredDefault() {
++        var headers = new org.springframework.http.HttpHeaders();
++        headers.set("X-UIPATH-OrganizationUnitId", "77");
++
++        OrchestratorAutoConfiguration.applyOrganizationUnit(headers, "1");
++        assertThat(headers.getFirst("X-UIPATH-OrganizationUnitId")).isEqualTo("77");
++
++        OrchestratorContext.run(null, "99",
++                () -> OrchestratorAutoConfiguration.applyOrganizationUnit(headers, "1"));
++        assertThat(headers.getFirst("X-UIPATH-OrganizationUnitId")).isEqualTo("99");
++    }
++
+     @Test
+     void backsOffWithoutBaseUrl() {
+         new ApplicationContextRunner()
+                 .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
+-                .run(ctx -> assertThat(ctx).doesNotHaveBean(RestClient.class));
++                .run(ctx -> assertThat(ctx).doesNotHaveBean(AccountApi.class));
+     }
+ }
