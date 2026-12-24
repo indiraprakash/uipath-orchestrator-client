@@ -1,5 +1,7 @@
 package ch.pf.uipath.orchestrator.client.config;
 
+import ch.pf.uipath.orchestrator.client.OrchestratorContext;
+import java.util.Set;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -14,10 +16,7 @@ import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2A
 import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
-import org.springframework.security.oauth2.client.registration.ClientRegistration;
-import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
 import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
-import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.web.client.RestClient;
 
 @AutoConfiguration
@@ -28,20 +27,12 @@ import org.springframework.web.client.RestClient;
 public class OrchestratorAutoConfiguration {
 
     static final String GROUP = "uipath-orchestrator";
-    static final String REGISTRATION_ID = "uipath-orchestrator";
     static final String ORG_UNIT_HEADER = "X-UIPATH-OrganizationUnitId";
 
     @Bean
     @ConditionalOnMissingBean(name = "orchestratorAuthorizedClientManager")
     OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager(OrchestratorProperties props) {
-        ClientRegistration registration = ClientRegistration.withRegistrationId(REGISTRATION_ID)
-                .clientId(props.clientId())
-                .clientSecret(props.clientSecret())
-                .tokenUri(props.tokenUri())
-                .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
-                .scope(props.scopes())
-                .build();
-        var repository = new InMemoryClientRegistrationRepository(registration);
+        var repository = new ScopedClientRegistrationRepository(props);
         var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(
                 repository, new InMemoryOAuth2AuthorizedClientService(repository));
         manager.setAuthorizedClientProvider(
@@ -71,12 +62,17 @@ public class OrchestratorAutoConfiguration {
                 .withConnectTimeout(props.connectTimeout())
                 .withReadTimeout(props.readTimeout());
         var oauth = new OAuth2ClientHttpRequestInterceptor(manager);
-        oauth.setClientRegistrationIdResolver(request -> REGISTRATION_ID);
+        oauth.setClientRegistrationIdResolver(request -> ScopedClientRegistrationRepository
+                .registrationId(OrchestratorContext.scopes().orElse(Set.copyOf(props.scopes()))));
         builder.baseUrl(props.baseUrl())
                 .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
-                .requestInterceptor(oauth);
-        if (props.organizationUnitId() != null) {
-            builder.defaultHeader(ORG_UNIT_HEADER, props.organizationUnitId());
-        }
+                .requestInterceptor(oauth)
+                .requestInterceptor((request, body, execution) -> {
+                    String orgUnit = OrchestratorContext.organizationUnitId().orElse(props.organizationUnitId());
+                    if (orgUnit != null) {
+                        request.getHeaders().set(ORG_UNIT_HEADER, orgUnit);
+                    }
+                    return execution.execute(request, body);
+                });
     }
 }

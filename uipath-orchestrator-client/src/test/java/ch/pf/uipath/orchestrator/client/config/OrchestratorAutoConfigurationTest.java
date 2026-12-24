@@ -2,6 +2,7 @@ package ch.pf.uipath.orchestrator.client.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.pf.uipath.orchestrator.client.OrchestratorContext;
 import ch.pf.uipath.orchestrator.client.api.AccountApi;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
@@ -18,12 +19,14 @@ class OrchestratorAutoConfigurationTest {
 
     private HttpServer server;
     private final AtomicReference<String> authHeader = new AtomicReference<>();
+    private final java.util.List<String> tokenRequests = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final AtomicReference<String> orgUnitHeader = new AtomicReference<>();
 
     @BeforeEach
     void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.createContext("/identity_/connect/token", ex -> {
+            tokenRequests.add(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             byte[] body = """
                     {"access_token":"tok-123","token_type":"Bearer","expires_in":3600}"""
                     .getBytes(StandardCharsets.UTF_8);
@@ -66,6 +69,36 @@ class OrchestratorAutoConfigurationTest {
                     ctx.getBean(AccountApi.class).accountAuthenticate(null);
                     assertThat(authHeader.get()).isEqualTo("Bearer tok-123");
                     assertThat(orgUnitHeader.get()).isEqualTo("42");
+                });
+    }
+
+    @Test
+    void overridesScopesAndOrgUnitPerCall() {
+        String base = "http://localhost:" + server.getAddress().getPort();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
+                .withPropertyValues(
+                        "uipath.orchestrator.base-url=" + base,
+                        "uipath.orchestrator.token-uri=" + base + "/identity_/connect/token",
+                        "uipath.orchestrator.client-id=id",
+                        "uipath.orchestrator.client-secret=secret",
+                        "uipath.orchestrator.scopes=OR.Default",
+                        "uipath.orchestrator.organization-unit-id=1")
+                .run(ctx -> {
+                    AccountApi api = ctx.getBean(AccountApi.class);
+                    api.accountAuthenticate(null);
+                    assertThat(orgUnitHeader.get()).isEqualTo("1");
+
+                    OrchestratorContext.run(java.util.List.of("OR.Queues", "OR.Queues.Write"), "99",
+                            () -> api.accountAuthenticate(null));
+                    assertThat(orgUnitHeader.get()).isEqualTo("99");
+
+                    api.accountAuthenticate(null);
+                    assertThat(orgUnitHeader.get()).isEqualTo("1");
+
+                    assertThat(tokenRequests).hasSize(2);
+                    assertThat(tokenRequests.get(0)).contains("scope=OR.Default");
+                    assertThat(tokenRequests.get(1)).contains("scope=OR.Queues+OR.Queues.Write");
                 });
     }
 
