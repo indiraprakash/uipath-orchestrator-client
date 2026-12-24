@@ -128,3 +128,17 @@ Token endpoint failures still surface as Spring Security `OAuth2AuthorizationExc
 ### Several instances
 
 With `register: true` on every pod, instances that start together can each see "no webhook" and each create one. After creating, each instance re-reads the webhooks for the URL and deletes all but the one with the lowest id, so the result converges to a single webhook (a 404 on delete means another instance already did it). Duplicate events that arrive in the meantime are removed by the de-duplicator. For strict control, set `register: true` on one deployment only, or register once from your deployment pipeline.
+
+## Testing against a real Orchestrator
+
+`mvn test` is offline. `RealOrchestratorIT` runs with `mvn verify` and is skipped unless `UIPATH_BASE_URL` is set:
+
+```
+UIPATH_BASE_URL=https://cloud.uipath.com/<org>/<tenant>/orchestrator_ \
+UIPATH_TOKEN_URI=https://cloud.uipath.com/identity_/connect/token \
+UIPATH_CLIENT_ID=... UIPATH_CLIENT_SECRET=... \
+UIPATH_FOLDER_ID=<folder id> UIPATH_QUEUE=<queue name> \
+mvn verify
+```
+
+Use an external application with `OR.Queues` and `OR.Queues.Read`, a test folder, and a queue with "Enforce unique reference". The test adds an item with a unique reference and checks that a duplicate gives `UiPathConflictException`. To test webhooks, expose your app through a public URL (for example ngrok), set `uipath.orchestrator.webhook.url`, `secret` and `register: true`, add a queue item and process it with a robot.
