@@ -24,7 +24,9 @@ public final class OrchestratorContext {
     public static <T> T call(Collection<String> scopes, String organizationUnitId, Supplier<T> action) {
         Settings previous = CURRENT.get();
         Set<String> sorted = scopes == null || scopes.isEmpty() ? null : Set.copyOf(new TreeSet<>(scopes));
-        CURRENT.set(new Settings(sorted, organizationUnitId));
+        CURRENT.set(new Settings(
+                sorted != null || previous == null ? sorted : previous.scopes(),
+                organizationUnitId != null || previous == null ? organizationUnitId : previous.organizationUnitId()));
         try {
             return action.get();
         } finally {

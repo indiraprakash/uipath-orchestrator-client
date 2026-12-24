@@ -2,8 +2,10 @@ package ch.pf.uipath.orchestrator.client.config;
 
 import ch.pf.uipath.orchestrator.client.OrchestratorContext;
 import java.util.Set;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
@@ -14,10 +16,8 @@ import org.springframework.web.service.registry.HttpServiceGroup;
 import org.springframework.web.service.registry.ImportHttpServices;
 import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
-import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
 import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
-import org.springframework.web.client.RestClient;
 
 @AutoConfiguration
 @ConditionalOnProperty(prefix = "uipath.orchestrator", name = "base-url")
@@ -30,49 +30,48 @@ public class OrchestratorAutoConfiguration {
     static final String ORG_UNIT_HEADER = "X-UIPATH-OrganizationUnitId";
 
     @Bean
-    @ConditionalOnMissingBean(name = "orchestratorAuthorizedClientManager")
-    OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager(OrchestratorProperties props) {
+    RestClientHttpServiceGroupConfigurer orchestratorServiceGroupConfigurer(OrchestratorProperties props) {
+        var oauth = oauthInterceptor(props); // one instance, so all API clients share the token cache
+        return groups -> groups.filterByName(GROUP).forEachClient((group, builder) -> {
+            var settings = HttpClientSettings.defaults()
+                    .withConnectTimeout(props.connectTimeout())
+                    .withReadTimeout(props.readTimeout());
+            builder.baseUrl(props.baseUrl())
+                    .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
+                    .requestInterceptor(oauth)
+                    .requestInterceptor((request, body, execution) -> {
+                        applyOrganizationUnit(request.getHeaders(), props.organizationUnitId());
+                        return execution.execute(request, body);
+                    });
+        });
+    }
+
+    /** Precedence: OrchestratorContext, then the method argument, then the configured default. */
+    static void applyOrganizationUnit(HttpHeaders headers, String configured) {
+        OrchestratorContext.organizationUnitId().ifPresentOrElse(
+                id -> headers.set(ORG_UNIT_HEADER, id),
+                () -> {
+                    if (configured != null && headers.getFirst(ORG_UNIT_HEADER) == null) {
+                        headers.set(ORG_UNIT_HEADER, configured);
+                    }
+                });
+    }
+
+    private static OAuth2ClientHttpRequestInterceptor oauthInterceptor(OrchestratorProperties props) {
         var repository = new ScopedClientRegistrationRepository(props);
-        var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(
-                repository, new InMemoryOAuth2AuthorizedClientService(repository));
+        var service = new InMemoryOAuth2AuthorizedClientService(repository);
+        var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(repository, service);
         manager.setAuthorizedClientProvider(
                 OAuth2AuthorizedClientProviderBuilder.builder().clientCredentials().build());
-        return manager;
-    }
 
-    @Bean
-    @ConditionalOnMissingBean(name = "orchestratorRestClient")
-    RestClient orchestratorRestClient(OrchestratorProperties props,
-            OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager) {
-        RestClient.Builder builder = RestClient.builder();
-        customize(builder, props, orchestratorAuthorizedClientManager);
-        return builder.build();
-    }
-
-    @Bean
-    RestClientHttpServiceGroupConfigurer orchestratorServiceGroupConfigurer(OrchestratorProperties props,
-            OAuth2AuthorizedClientManager orchestratorAuthorizedClientManager) {
-        return groups -> groups.filterByName(GROUP)
-                .forEachClient((group, builder) -> customize(builder, props, orchestratorAuthorizedClientManager));
-    }
-
-    private static void customize(RestClient.Builder builder, OrchestratorProperties props,
-            OAuth2AuthorizedClientManager manager) {
-        var settings = HttpClientSettings.defaults()
-                .withConnectTimeout(props.connectTimeout())
-                .withReadTimeout(props.readTimeout());
+        var principal = new AnonymousAuthenticationToken(GROUP, GROUP,
+                AuthorityUtils.createAuthorityList("ROLE_SYSTEM"));
         var oauth = new OAuth2ClientHttpRequestInterceptor(manager);
         oauth.setClientRegistrationIdResolver(request -> ScopedClientRegistrationRepository
                 .registrationId(OrchestratorContext.scopes().orElse(Set.copyOf(props.scopes()))));
-        builder.baseUrl(props.baseUrl())
-                .requestFactory(ClientHttpRequestFactoryBuilder.detect().build(settings))
-                .requestInterceptor(oauth)
-                .requestInterceptor((request, body, execution) -> {
-                    String orgUnit = OrchestratorContext.organizationUnitId().orElse(props.organizationUnitId());
-                    if (orgUnit != null) {
-                        request.getHeaders().set(ORG_UNIT_HEADER, orgUnit);
-                    }
-                    return execution.execute(request, body);
-                });
+        oauth.setPrincipalResolver(request -> principal);
+        oauth.setAuthorizationFailureHandler(
+                OAuth2ClientHttpRequestInterceptor.authorizationFailureHandler(service));
+        return oauth;
     }
 }

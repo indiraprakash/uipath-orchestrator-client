@@ -8,8 +8,8 @@ Spring Boot 4 client for the UiPath Orchestrator API. The API interfaces and mod
 
 ```yaml
 uipath.orchestrator:
-  base-url: https://cloud.uipath.com/{org}/{tenant}/orchestrator_
-  token-uri: https://cloud.uipath.com/identity_/connect/token
+  base-url: https://<orchestrator-host>
+  token-uri: https://<orchestrator-host>/identity/connect/token
   client-id: ...
   client-secret: ...
   scopes: [OR.Execution, OR.Jobs]   # default: OR.Default
@@ -46,7 +46,8 @@ OrchestratorContext.run(List.of("OR.Queues", "OR.Queues.Write"), "4711",
         () -> queuesApi.queuesAddQueueItem(...));
 ```
 
-- Either value may be `null` to keep the default. Blocks can be nested; the previous values are restored.
+- A folder ID passed as a method argument overrides the configured default; a context value overrides both.
+- Either value may be `null` to keep the outer block's value or the default. Blocks can be nested; the previous values are restored.
 - A separate token is requested and cached per distinct scope set. The scopes must be granted to the
   external application in UiPath.
 - The context is thread-bound: it is not visible to threads started inside the block, and `@Async`

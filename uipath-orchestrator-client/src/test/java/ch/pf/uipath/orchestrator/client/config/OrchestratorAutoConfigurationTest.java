@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.web.client.RestClient;
 
 class OrchestratorAutoConfigurationTest {
 
@@ -64,7 +63,6 @@ class OrchestratorAutoConfigurationTest {
                         "uipath.orchestrator.client-secret=secret",
                         "uipath.orchestrator.organization-unit-id=42")
                 .run(ctx -> {
-                    assertThat(ctx).hasBean("orchestratorRestClient");
                     assertThat(ctx).hasSingleBean(AccountApi.class);
                     ctx.getBean(AccountApi.class).accountAuthenticate(null);
                     assertThat(authHeader.get()).isEqualTo("Bearer tok-123");
@@ -103,9 +101,22 @@ class OrchestratorAutoConfigurationTest {
     }
 
     @Test
+    void explicitFolderWinsOverConfiguredDefault() {
+        var headers = new org.springframework.http.HttpHeaders();
+        headers.set("X-UIPATH-OrganizationUnitId", "77");
+
+        OrchestratorAutoConfiguration.applyOrganizationUnit(headers, "1");
+        assertThat(headers.getFirst("X-UIPATH-OrganizationUnitId")).isEqualTo("77");
+
+        OrchestratorContext.run(null, "99",
+                () -> OrchestratorAutoConfiguration.applyOrganizationUnit(headers, "1"));
+        assertThat(headers.getFirst("X-UIPATH-OrganizationUnitId")).isEqualTo("99");
+    }
+
+    @Test
     void backsOffWithoutBaseUrl() {
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
-                .run(ctx -> assertThat(ctx).doesNotHaveBean(RestClient.class));
+                .run(ctx -> assertThat(ctx).doesNotHaveBean(AccountApi.class));
     }
 }
