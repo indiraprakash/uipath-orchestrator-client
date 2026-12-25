@@ -89,13 +89,25 @@ public class QueueItemWebhookHandler {
     private void dispatch(QueueItemEventType type, String eventId, OffsetDateTime timestamp, Long organizationUnitId,
             QueueDefinitionEventDto queue, List<QueueItemSimpleEventDto> items) {
         String queueName = queue != null ? queue.getName() : null;
+        RuntimeException failure = null;
         for (QueueItemSimpleEventDto item : items) {
             var event = new QueueItemEvent(eventId, type, timestamp, organizationUnitId, queueName, item.getId(),
                     item.getKey(), item.getReference(),
                     item.getStatus() != null ? item.getStatus().getValue() : null,
                     toProcessingException(item.getProcessingException()),
                     item.getSpecificContent(), item.getOutput());
-            publisher.publish(event);
+            try {
+                publisher.publish(event);
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 

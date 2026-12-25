@@ -23,6 +23,12 @@ public record OrchestratorProperties(
         @DefaultValue Reconciliation reconciliation,
         @DefaultValue Deduplication deduplication) {
 
+    /** Secrets are left out on purpose. */
+    @Override
+    public String toString() {
+        return "OrchestratorProperties[baseUrl=%s, clientId=%s, scopes=%s]".formatted(baseUrl, clientId, scopes);
+    }
+
     /**
      * @param url              public URL of this application's webhook endpoint, as called by the Orchestrator
      * @param secret           shared secret used to verify {@code X-UiPath-Signature}; enables the receiving side
@@ -35,6 +41,11 @@ public record OrchestratorProperties(
             String secret,
             @DefaultValue("false") boolean register,
             @DefaultValue("false") boolean allowInsecureSsl) {
+
+        @Override
+        public String toString() {
+            return "Webhook[name=%s, url=%s, register=%s]".formatted(name, url, register);
+        }
     }
 
     /**

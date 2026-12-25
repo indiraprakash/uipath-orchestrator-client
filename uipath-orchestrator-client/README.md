@@ -68,7 +68,7 @@ uipath.orchestrator.webhook:
 
 - **Registration** (`register: true`) creates or updates one webhook for `url` with the events
   `queueItem.added`, `transactionStarted`, `transactionCompleted`, `transactionFailed` and
-  `transactionAbandoned`. It is idempotent, needs the `OR.Webhooks` scope and fails startup on error.
+  `transactionAbandoned`. It is idempotent, needs the `OR.Webhooks` scope and logs an error if it fails (the application still starts).
 - **Receiving**: pass the raw body bytes and the `X-UiPath-Signature` header to `QueueItemWebhookHandler`,
   which calls every `QueueItemEventListener` bean once per queue item.
 
@@ -93,7 +93,7 @@ QueueItemEventListener listener() {
 - Take the body as `byte[]`: the signature covers the exact bytes. Do not re-serialise before verifying.
 - Unknown event types are ignored, so authentic requests can always be answered with 202. A failed delivery
   disables the webhook in the Orchestrator for one hour, and missed events are not replayed.
-- Delivery is at-least-once: de-duplicate on `event.eventId()`. Keep listeners fast or hand off the work.
+- Delivery is at-least-once: de-duplicate on `event.id()` plus `event.status()`. Keep listeners fast or hand off the work.
 
 ## Reliable event delivery
 
@@ -101,7 +101,7 @@ UiPath never replays webhooks and disables a webhook for one hour after a failed
 
 - **De-duplication**: every event is claimed by `queueItem:{id}:{status}` before listeners run. A repeated webhook or a reconciled event is delivered once. If a listener throws, the claim is released so a redelivery can succeed. The default `InMemoryEventDeduplicator` is per instance (`deduplication.ttl=24h`, `deduplication.max-entries=10000`). With several pods, define your own shared `EventDeduplicator` bean (for example database-backed).
 - **Reconciliation**: set `uipath.orchestrator.reconciliation.enabled=true` and provide a `PendingQueueItemSource` bean returning the queue items you still wait for (`PendingQueueItem(folder, id)`). Every `reconciliation.interval` (default `5m`, first run after `initial-delay=1m`) each item is read from Orchestrator and Successful, Failed and Abandoned items are published as events through the same de-duplicating path. Other statuses are ignored.
-- Reconciliation runs on every instance; the de-duplicator keeps it idempotent.
+- Reconciliation runs on every instance; with the in-memory de-duplicator each instance delivers the event once, so several instances need a shared `EventDeduplicator`.
 
 ## Error handling
 
@@ -134,8 +134,8 @@ With `register: true` on every pod, instances that start together can each see "
 `mvn test` is offline. `RealOrchestratorIT` runs with `mvn verify` and is skipped unless `UIPATH_BASE_URL` is set:
 
 ```
-UIPATH_BASE_URL=https://cloud.uipath.com/<org>/<tenant>/orchestrator_ \
-UIPATH_TOKEN_URI=https://cloud.uipath.com/identity_/connect/token \
+UIPATH_BASE_URL=https://<orchestrator-host> \
+UIPATH_TOKEN_URI=https://<orchestrator-host>/identity/connect/token \
 UIPATH_CLIENT_ID=... UIPATH_CLIENT_SECRET=... \
 UIPATH_FOLDER_ID=<folder id> UIPATH_QUEUE=<queue name> \
 mvn verify

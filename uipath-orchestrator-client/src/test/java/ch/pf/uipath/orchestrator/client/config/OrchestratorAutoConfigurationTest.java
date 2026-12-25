@@ -6,13 +6,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.pf.uipath.orchestrator.client.OrchestratorContext;
 import ch.pf.uipath.orchestrator.client.api.AccountApi;
+import ch.pf.uipath.orchestrator.client.webhook.UiPathWebhookSubscriber;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThatCode;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
@@ -188,5 +194,18 @@ class OrchestratorAutoConfigurationTest {
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OrchestratorAutoConfiguration.class))
                 .run(ctx -> assertThat(ctx).doesNotHaveBean(AccountApi.class));
+    }
+
+    @Test
+    void webhookRegistrationFailureDoesNotFailStartupRunner() {
+        var subscriber = new UiPathWebhookSubscriber(null, "test", URI.create("https://example.test"), "secret", false) {
+            @Override
+            public void register() {
+                throw new IllegalStateException("registration failed");
+            }
+        };
+        var runner = new OrchestratorAutoConfiguration().orchestratorWebhookRegistration(subscriber);
+
+        assertThatCode(() -> runner.run(new DefaultApplicationArguments())).doesNotThrowAnyException();
     }
 }

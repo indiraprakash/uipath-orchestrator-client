@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
@@ -81,6 +82,36 @@ class QueueItemWebhookHandlerTest {
 
         assertThat(received).extracting(QueueItemEvent::id).containsExactly(1L, 2L);
         assertThat(received).extracting(QueueItemEvent::eventId).containsOnly("e3");
+    }
+
+    @Test
+    void dispatchesRemainingItemsWhenOneItemListenerFails() throws Exception {
+        var failFirstItem = new AtomicBoolean(true);
+        var delivered = new ArrayList<QueueItemEvent>();
+        var publisher = new QueueItemEventPublisher(
+                new InMemoryEventDeduplicator(java.time.Duration.ofHours(1), 100),
+                List.of(event -> {
+                    if (event.id() == 1L && failFirstItem.getAndSet(false)) {
+                        throw new IllegalStateException("listener failed");
+                    }
+                    delivered.add(event);
+                }));
+        var localHandler = new QueueItemWebhookHandler(
+                new UiPathWebhookSignatureVerifier(SECRET),
+                JsonMapper.builder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build(),
+                publisher);
+        String event = """
+                {"Type":"queueItem.added","EventId":"e5","Timestamp":"2026-01-01T10:00:00Z",
+                 "Queue":{"Name":"Q"},"QueueItems":[{"Id":1,"Status":"New"},{"Id":2,"Status":"New"}]}""";
+        byte[] body = event.getBytes(StandardCharsets.UTF_8);
+
+        assertThatThrownBy(() -> localHandler.handle(body, sign(body, SECRET)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("listener failed");
+        assertThat(delivered).extracting(QueueItemEvent::id).containsExactly(2L);
+
+        localHandler.handle(body, sign(body, SECRET));
+        assertThat(delivered).extracting(QueueItemEvent::id).containsExactly(2L, 1L);
     }
 
     @Test
