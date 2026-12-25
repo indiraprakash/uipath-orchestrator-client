@@ -17,6 +17,7 @@ import ch.pf.uipath.orchestrator.client.webhook.QueueItemEventListener;
 import ch.pf.uipath.orchestrator.client.webhook.QueueItemWebhookHandler;
 import ch.pf.uipath.orchestrator.client.webhook.UiPathWebhookSignatureVerifier;
 import ch.pf.uipath.orchestrator.client.webhook.UiPathWebhookSubscriber;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.util.Assert;
@@ -128,7 +129,14 @@ public class OrchestratorAutoConfiguration {
     @Bean
     @ConditionalOnBean(UiPathWebhookSubscriber.class)
     ApplicationRunner orchestratorWebhookRegistration(UiPathWebhookSubscriber subscriber) {
-        return args -> subscriber.register();
+        return args -> {
+            try {
+                subscriber.register();
+            } catch (RuntimeException e) {
+                LoggerFactory.getLogger(OrchestratorAutoConfiguration.class)
+                        .error("UiPath webhook registration failed, the application starts without it", e);
+            }
+        };
     }
 
     @Bean
