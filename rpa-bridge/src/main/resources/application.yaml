@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: rpa-bridge
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/rpabridge}
+    username: ${DB_USER:rpabridge}
+    password: ${DB_PASSWORD}
+  artemis:
+    mode: native
+    broker-url: ${ARTEMIS_URL:tcp://localhost:61616}
+    user: ${ARTEMIS_USER:}
+    password: ${ARTEMIS_PASSWORD:}
+
+pf:
+  jms:
+    request-queue: rpa.requests
+    dead-letter-queue: rpa.requests.dlq
+    concurrency: 1
+
+rpa:
+  queue-name: ${UIPATH_QUEUE}
+  folder-id: ${UIPATH_FOLDER_ID}
+  timeout: 4h
+  retention: 30d
+
+uipath:
+  orchestrator:
+    base-url: ${UIPATH_BASE_URL}
+    token-uri: ${UIPATH_BASE_URL}/identity/connect/token
+    client-id: ${UIPATH_CLIENT_ID}
+    client-secret: ${UIPATH_CLIENT_SECRET}
+    scopes: OR.Queues,OR.Webhooks
+    webhook:
+      secret: ${UIPATH_WEBHOOK_SECRET}
+      url: ${UIPATH_WEBHOOK_URL:}
+      register: false
+    inbox:
+      enabled: true
+    reconciliation:
+      enabled: true

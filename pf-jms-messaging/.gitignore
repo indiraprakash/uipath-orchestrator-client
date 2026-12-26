@@ -1,0 +1,46 @@
+# Build output (includes the generated Orchestrator client)
+target/
+
+# IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse and NetBeans
+.classpath
+.project
+.settings/
+.apt_generated/
+.factorypath
+nbproject/private/
+
+# VS Code
+.vscode/
+
+# Logs and crash dumps
+*.log
+logs/
+hs_err_pid*
+replay_pid*
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+application-local.yaml
+application-local.yml
+application-local.properties
+*.jks
+*.p12
+*.pfx
+*.key
+*.pem
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Downloaded patch files
+*.patch
