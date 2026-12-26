@@ -1,1 +1,2 @@
 ch.pf.uipath.orchestrator.client.config.OrchestratorAutoConfiguration
+ch.pf.uipath.orchestrator.client.config.OrchestratorInboxAutoConfiguration
